@@ -41,7 +41,11 @@ internal class SnapshotBuilder(
                     val remote = inMemoryResult.settingResult.settings
                     val local = flagOverrides.dataSource.getOverrides()
                     InMemoryResult(
-                        SettingResult(remote + local, inMemoryResult.settingResult.fetchTime),
+                        SettingResult(
+                            remote + local,
+                            inMemoryResult.settingResult.fetchTime,
+                            isAvailable = inMemoryResult.settingResult.isAvailable || local.isNotEmpty(),
+                        ),
                         inMemoryResult.cacheState,
                     )
                 }
@@ -50,7 +54,11 @@ internal class SnapshotBuilder(
                     val remote = inMemoryResult.settingResult.settings
                     val local = flagOverrides.dataSource.getOverrides()
                     InMemoryResult(
-                        SettingResult(local + remote, inMemoryResult.settingResult.fetchTime),
+                        SettingResult(
+                            local + remote,
+                            inMemoryResult.settingResult.fetchTime,
+                            isAvailable = inMemoryResult.settingResult.isAvailable || local.isNotEmpty(),
+                        ),
                         inMemoryResult.cacheState,
                     )
                 }

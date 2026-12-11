@@ -130,7 +130,7 @@ class SnapshotTests {
             val client =
                 ConfigCatClient(TestUtils.randomSdkKey()) {
                     httpEngine = mockEngine
-                    hooks.addOnClientReadyWithSnapshot { snapshot ->
+                    hooks.addOnClientReady { snapshot ->
                         assertEquals(ClientCacheState.HAS_UP_TO_DATE_FLAG_DATA, snapshot.cacheState)
                         val value = snapshot.getValue("key1", false)
                         assertTrue(value)
@@ -193,7 +193,7 @@ class SnapshotTests {
                 ConfigCatClient(TestUtils.randomSdkKey()) {
                     httpEngine = mockEngine
                     configCache = cache
-                    hooks.addOnClientReadyWithSnapshot { snapshot ->
+                    hooks.addOnClientReady { snapshot ->
                         assertEquals(ClientCacheState.HAS_UP_TO_DATE_FLAG_DATA, snapshot.cacheState)
                         val value = snapshot.getValue("fakeKey", "")
                         assertEquals("test", value)
@@ -333,7 +333,7 @@ class SnapshotTests {
             val snapshot = client.snapshot()
 
             val keys = snapshot.getAllKeys()
-            assertEquals(emptySet(), keys)
+            assertTrue(keys.isEmpty())
 
             client.close()
         }

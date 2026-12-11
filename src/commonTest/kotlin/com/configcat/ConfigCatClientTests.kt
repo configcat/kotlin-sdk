@@ -5,10 +5,14 @@ import com.configcat.evaluation.LogEvent
 import com.configcat.fetch.RefreshErrorCode
 import com.configcat.log.LogLevel
 import com.configcat.override.OverrideBehavior
+import com.configcat.override.OverrideDataSource
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpStatusCode
 import io.ktor.util.PlatformUtils
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -896,7 +900,7 @@ class ConfigCatClientTests {
                 httpEngine = mockEngine
                 pollingMode = autoPoll { pollingInterval = 2.seconds }
                 offline = true
-                hooks.addOnClientReady { clientCacheState: ClientCacheState -> ready = clientCacheState }
+                hooks.addOnClientReady { snapshot: ConfigCatClientSnapshot -> ready = snapshot.cacheState }
             }
 
             assertEquals(0, mockEngine.requestHistory.size)
@@ -1056,6 +1060,129 @@ class ConfigCatClientTests {
         }
 
     @Test
+    fun testEvaluationPropagatesHookCancellation() =
+        runTest {
+            val testLogger = EvaluationTestLogger()
+            val client =
+                ConfigCatClient(TestUtils.randomSdkKey()) {
+                    logger = testLogger
+                    flagOverrides = {
+                        behavior = OverrideBehavior.LOCAL_ONLY
+                        dataSource = OverrideDataSource.map(mapOf("fakeKey" to "test"))
+                    }
+                }
+            client.hooks.addOnFlagEvaluated { throw CancellationException("cancelled hook") }
+
+            assertFailsWith<CancellationException> { client.getValue("fakeKey", "default") }
+            assertFailsWith<CancellationException> { client.getValueDetails("fakeKey", "default") }
+            assertFailsWith<CancellationException> { client.getAllValues() }
+            assertFailsWith<CancellationException> { client.getAllValueDetails() }
+            assertFalse(testLogger.getLogList().any { it.logMessage.contains("[1002]") })
+        }
+
+    @Test
+    fun testGetKeyAndValuePropagatesCacheCancellation() =
+        runTest {
+            val testLogger = EvaluationTestLogger()
+            var cancelRead = false
+            val cache =
+                object : ConfigCache {
+                    override suspend fun read(key: String): String? {
+                        if (cancelRead) throw CancellationException("cancelled cache read")
+                        return null
+                    }
+
+                    override suspend fun write(key: String, value: String) = Unit
+                }
+            val client =
+                ConfigCatClient(TestUtils.randomSdkKey()) {
+                    logger = testLogger
+                    pollingMode = manualPoll()
+                    offline = true
+                    configCache = cache
+                }
+            client.waitForReady()
+            cancelRead = true
+            assertFailsWith<CancellationException> { client.getKeyAndValue("variationId") }
+            assertFailsWith<CancellationException> { client.getValue("fakeKey", "default") }
+            assertFalse(testLogger.getLogList().any { it.logMessage.contains("[2200]") || it.logMessage.contains("[1002]") })
+        }
+
+    @Test
+    fun testEvaluationAndRefreshAfterCloseWithoutCachedConfig() =
+        runTest {
+            for (mode in listOf(manualPoll(), lazyLoad(), autoPoll())) {
+                for (closeAll in listOf(false, true)) {
+                    val allowResponse = CompletableDeferred<Unit>()
+                    val mockEngine =
+                        MockEngine {
+                            allowResponse.await()
+                            respond(content = Data.formatJsonBodyWithString("test"), status = HttpStatusCode.OK)
+                        }
+                    val testLogger = EvaluationTestLogger()
+                    val client =
+                        ConfigCatClient(TestUtils.randomSdkKey()) {
+                            httpEngine = mockEngine
+                            pollingMode = mode
+                            logger = testLogger
+                        }
+
+                    if (closeAll) ConfigCatClient.closeAll() else client.close()
+                    val requestCount = mockEngine.requestHistory.size
+
+                    assertEquals("default", client.getValue("fakeKey", "default"))
+                    val details = client.getValueDetails("fakeKey", "default")
+                    assertEquals("default", details.value)
+                    assertEquals(EvaluationErrorCode.CONFIG_JSON_NOT_AVAILABLE, details.errorCode)
+                    assertTrue(testLogger.getLogList().any { it.logMessage.contains("[1000]") })
+                    assertTrue(client.getAllKeys().isEmpty())
+                    assertTrue(client.getAllValues().isEmpty())
+                    assertTrue(client.getAllValueDetails().isEmpty())
+                    assertNull(client.getKeyAndValue("variationId"))
+
+                    val refresh = client.forceRefresh()
+                    assertTrue(refresh.isSuccess)
+                    assertEquals(RefreshErrorCode.NONE, refresh.errorCode)
+                    assertNull(refresh.error)
+                    assertEquals(requestCount, mockEngine.requestHistory.size)
+                }
+            }
+        }
+
+    @Test
+    fun testEvaluationAfterCloseWithExpiredCachedConfig() =
+        runTest {
+            for (mode in listOf(manualPoll(), lazyLoad(), autoPoll())) {
+                val allowResponse = CompletableDeferred<Unit>()
+                val mockEngine =
+                    MockEngine {
+                        allowResponse.await()
+                        respond(content = Data.formatJsonBodyWithString("new"), status = HttpStatusCode.OK)
+                    }
+                val cache = SingleValueCache(Data.formatCacheEntryWithDate("cached", Clock.System.now().minus(2.days)))
+                val client =
+                    ConfigCatClient(TestUtils.randomSdkKey()) {
+                        httpEngine = mockEngine
+                        pollingMode = mode
+                        offline = true
+                        configCache = cache
+                    }
+
+                assertEquals("cached", client.getValue("fakeKey", "default"))
+                client.setOnline()
+                client.close()
+                val requestCount = mockEngine.requestHistory.size
+                cache.write("", Data.formatCacheEntryWithDate("external", Clock.System.now()))
+
+                assertEquals("cached", client.getValue("fakeKey", "default"))
+                assertEquals("cached", client.getValueDetails("fakeKey", "default").value)
+                assertEquals(mapOf("fakeKey" to "cached"), client.getAllValues())
+                assertTrue(client.forceRefresh().isSuccess)
+                assertEquals(requestCount, mockEngine.requestHistory.size)
+            }
+        }
+
+    @Test
     fun testGetValueAfterCloseWithDefaultUserAndClearedUser() =
         runTest {
             val mockEngine =
@@ -1115,8 +1242,10 @@ class ConfigCatClientTests {
                     httpEngine = mockEngine
                     pollingMode = manualPoll()
                     hooks.addOnConfigChanged { settings, snapshot -> changed = true }
-                    hooks.addOnClientReady { clientCacheState: ClientCacheState -> readyWithClientState = clientCacheState }
-                    hooks.addOnClientReadyWithSnapshot { snapshot: ConfigCatClientSnapshot -> ready = true}
+                    hooks.addOnClientReady { snapshot: ConfigCatClientSnapshot ->
+                        ready = true
+                        readyWithClientState = snapshot.cacheState
+                    }
                     hooks.addOnError { err -> error = err }
                 }
 
@@ -1124,6 +1253,7 @@ class ConfigCatClientTests {
 
             client.forceRefresh()
             client.forceRefresh()
+            TestUtils.awaitUntil { ready && changed }
 
             assertEquals(
                 "Your SDK Key seems to be wrong. You can find the valid SDK Key at " +
@@ -1182,7 +1312,7 @@ class ConfigCatClientTests {
                 ConfigCatClient(TestUtils.randomSdkKey()) {
                     pollingMode = manualPoll()
                     configCache = cache
-                    hooks.addOnClientReady { clientReadyState: ClientCacheState -> ready = clientReadyState }
+                    hooks.addOnClientReady { snapshot: ConfigCatClientSnapshot -> ready = snapshot.cacheState }
                     hooks.addOnConfigChanged { settings, snapshot -> changed = true }
                 }
 
@@ -1204,7 +1334,7 @@ class ConfigCatClientTests {
                 ConfigCatClient(TestUtils.randomSdkKey()) {
                     flagOverrides = { behavior = OverrideBehavior.LOCAL_ONLY }
                     pollingMode = manualPoll()
-                    hooks.addOnClientReady { clientReadyState: ClientCacheState -> ready = clientReadyState }
+                    hooks.addOnClientReady { snapshot: ConfigCatClientSnapshot -> ready = snapshot.cacheState }
                 }
 
             assertEquals(ClientCacheState.HAS_LOCAL_OVERRIDE_FLAG_DATA_ONLY, ready)
@@ -1231,7 +1361,7 @@ class ConfigCatClientTests {
                     httpEngine = mockEngine
                     pollingMode = autoPoll()
                     hooks.addOnConfigChanged { settings, snapshot -> changed = true }
-                    hooks.addOnClientReady { clientReadyState: ClientCacheState -> ready = clientReadyState }
+                    hooks.addOnClientReady { snapshot: ConfigCatClientSnapshot -> ready = snapshot.cacheState }
                     hooks.addOnError { err -> error = err }
                 }
 
@@ -1405,6 +1535,39 @@ class ConfigCatClientTests {
 
         assertSame(client2, client3)
     }
+
+    @Test
+    fun testCloseAllClosesEveryClient() =
+        runTest {
+            val keys = List(3) { TestUtils.randomSdkKey() }
+            var hookCalls = 0
+            val clients =
+                keys.map { key ->
+                    ConfigCatClient(key) {
+                        flagOverrides = {
+                            behavior = OverrideBehavior.LOCAL_ONLY
+                            dataSource = OverrideDataSource.map(mapOf("fakeKey" to "test"))
+                        }
+                        hooks.addOnFlagEvaluated { hookCalls++ }
+                    }
+                }
+
+            ConfigCatClient.closeAll()
+            ConfigCatClient.closeAll()
+
+            clients.forEachIndexed { index, client ->
+                assertTrue(client.isClosed())
+                assertEquals("test", client.getValue("fakeKey", "default"))
+                val replacement =
+                    ConfigCatClient(keys[index]) {
+                        flagOverrides = { behavior = OverrideBehavior.LOCAL_ONLY }
+                    }
+                assertNotSame(client, replacement)
+                client.close()
+                assertFalse(replacement.isClosed())
+            }
+            assertEquals(0, hookCalls)
+        }
 
     @Test
     fun testClose() {
@@ -1718,6 +1881,86 @@ class ConfigCatClientTests {
                     block = { client.getKeyAndValue("") },
                 )
             assertEquals("'variationId' cannot be empty.", exceptionGetKeyAndValue.message)
+        }
+
+    @Test
+    fun testWaitForReadyCompletesOnClose() =
+        runTest {
+            for (closeAll in listOf(false, true)) {
+                val requestStarted = CompletableDeferred<Unit>()
+                val allowResponse = CompletableDeferred<Unit>()
+                val mockEngine =
+                    MockEngine {
+                        requestStarted.complete(Unit)
+                        allowResponse.await()
+                        respond(content = Data.formatJsonBodyWithString("test"), status = HttpStatusCode.OK)
+                    }
+                val client =
+                    ConfigCatClient(TestUtils.randomSdkKey()) {
+                        httpEngine = mockEngine
+                        pollingMode = autoPoll { maxInitWaitTime = 60.seconds }
+                    }
+                val waiters = List(3) { async(start = CoroutineStart.UNDISPATCHED) { client.waitForReady() } }
+                requestStarted.await()
+
+                if (closeAll) ConfigCatClient.closeAll() else client.close()
+
+                assertTrue(client.isClosed())
+                assertEquals(List(3) { ClientCacheState.NO_FLAG_DATA }, waiters.awaitAll())
+                assertEquals(ClientCacheState.NO_FLAG_DATA, client.waitForReady())
+            }
+        }
+
+    @Test
+    fun testCancelledReadyWaiterDoesNotCancelInitialization() =
+        runTest {
+            val requestStarted = CompletableDeferred<Unit>()
+            val allowResponse = CompletableDeferred<Unit>()
+            val mockEngine =
+                MockEngine {
+                    requestStarted.complete(Unit)
+                    allowResponse.await()
+                    respond(content = Data.formatJsonBodyWithString("test"), status = HttpStatusCode.OK)
+                }
+            val client =
+                ConfigCatClient(TestUtils.randomSdkKey()) {
+                    httpEngine = mockEngine
+                    pollingMode = autoPoll { maxInitWaitTime = 60.seconds }
+                }
+            val cancelledWaiter = async(start = CoroutineStart.UNDISPATCHED) { client.waitForReady() }
+            val waitingCaller = async(start = CoroutineStart.UNDISPATCHED) { client.waitForReady() }
+            requestStarted.await()
+            cancelledWaiter.cancel()
+            assertFailsWith<CancellationException> { cancelledWaiter.await() }
+
+            allowResponse.complete(Unit)
+            assertEquals(ClientCacheState.HAS_UP_TO_DATE_FLAG_DATA, waitingCaller.await())
+            assertEquals(ClientCacheState.HAS_UP_TO_DATE_FLAG_DATA, client.waitForReady())
+        }
+
+    @Test
+    fun testHookRegistrationDuringDispatchUsesSnapshot() =
+        runTest {
+            var originalCalls = 0
+            var newCalls = 0
+            val client =
+                ConfigCatClient(TestUtils.randomSdkKey()) {
+                    flagOverrides = {
+                        behavior = OverrideBehavior.LOCAL_ONLY
+                        dataSource = OverrideDataSource.map(mapOf("fakeKey" to "test"))
+                    }
+                }
+            client.hooks.addOnFlagEvaluated {
+                originalCalls++
+                client.hooks.addOnFlagEvaluated { newCalls++ }
+            }
+
+            assertEquals("test", client.getValue("fakeKey", "default"))
+            assertEquals(1, originalCalls)
+            assertEquals(0, newCalls)
+            assertEquals("test", client.getValue("fakeKey", "default"))
+            assertEquals(2, originalCalls)
+            assertEquals(1, newCalls)
         }
 
     @Test

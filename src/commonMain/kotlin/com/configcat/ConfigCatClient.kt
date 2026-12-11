@@ -15,7 +15,7 @@ import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.engine.ProxyConfig
 import kotlinx.atomicfu.locks.reentrantLock
 import kotlinx.atomicfu.locks.withLock
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
@@ -113,6 +113,7 @@ public class ConfigCatOptions {
 
 /**
  * ConfigCat SDK client.
+ * Coroutine cancellation is propagated rather than converted to evaluation or refresh failures.
  */
 public interface ConfigCatClient {
     /**
@@ -170,6 +171,7 @@ public interface ConfigCatClient {
     /**
      * Updates the internally cached config by synchronizing with the external cache (if any),
      * then by fetching the latest version from the ConfigCat CDN (provided that the client is online).
+     * If the client is closed, no synchronization or HTTP requests are performed.
      */
     public suspend fun forceRefresh(): RefreshResult
 
@@ -209,6 +211,8 @@ public interface ConfigCatClient {
 
     /**
      * Closes the client.
+     * Evaluation remains available using the last internally cached config data, or returns
+     * default values if no config data is available. Further refresh operations do not update the config.
      */
     public fun close()
 
@@ -488,6 +492,7 @@ internal class Client private constructor(
                 )
             }
         } catch (exception: Exception) {
+            if (exception is CancellationException) throw exception
             val errorMessage =
                 ConfigCatLogMessages.getSettingEvaluationErrorWithEmptyValue("getAllValueDetails", "empty list")
             logger.error(1002, errorMessage, exception)
@@ -544,6 +549,7 @@ internal class Client private constructor(
             this.logger.error(2011, ConfigCatLogMessages.getSettingForVariationIdIsNotPresent(variationId))
             return null
         } catch (exception: Exception) {
+            if (exception is CancellationException) throw exception
             val errorMessage = ConfigCatLogMessages.getSettingEvaluationErrorWithEmptyValue("getKeyAndValue", "null")
             logger.error(1002, errorMessage, exception)
             return null
@@ -577,6 +583,7 @@ internal class Client private constructor(
                     it.key to evaluated.value
                 }.toMap()
         } catch (exception: Exception) {
+            if (exception is CancellationException) throw exception
             val errorMessage = ConfigCatLogMessages.getSettingEvaluationErrorWithEmptyValue("getAllValues", "empty map")
             logger.error(1002, errorMessage, exception)
             emptyMap()
@@ -626,19 +633,21 @@ internal class Client private constructor(
     }
 
     override fun close() {
-        if (!this.isClosed.compareAndSet(expectedValue = false, newValue = true)) {
-            return
+        lock.withLock {
+            if (instances[sdkKey] == this) {
+                instances.remove(sdkKey)
+            }
         }
         closeResources()
-        removeFromInstances(this)
     }
 
     override fun isClosed(): Boolean = isClosed.load()
 
     override suspend fun waitForReady(): ClientCacheState {
-        val completableDeferred = CompletableDeferred<ClientCacheState>()
-        hooks.addOnClientReady { clientCacheState: ClientCacheState -> completableDeferred.complete(clientCacheState) }
-        return completableDeferred.await()
+        if (flagOverrides != null && flagOverrides.behavior == OverrideBehavior.LOCAL_ONLY) {
+            return ClientCacheState.HAS_LOCAL_OVERRIDE_FLAG_DATA_ONLY
+        }
+        return service?.waitForReady() ?: ClientCacheState.NO_FLAG_DATA
     }
 
     override fun snapshot(): ConfigCatClientSnapshot {
@@ -653,6 +662,9 @@ internal class Client private constructor(
     }
 
     private fun closeResources() {
+        if (!this.isClosed.compareAndSet(expectedValue = false, newValue = true)) {
+            return
+        }
         service?.close()
         hooks.clear()
     }
@@ -670,19 +682,27 @@ internal class Client private constructor(
                     val result = service?.getSettings()
                     val remote = result?.settings ?: mapOf()
                     val local = flagOverrides.dataSource.getOverrides()
-                    SettingResult(remote + local, result?.fetchTime ?: Instant.DISTANT_PAST)
+                    SettingResult(
+                        remote + local,
+                        result?.fetchTime ?: Instant.DISTANT_PAST,
+                        isAvailable = result?.isAvailable == true || local.isNotEmpty(),
+                    )
                 }
 
                 OverrideBehavior.REMOTE_OVER_LOCAL -> {
                     val result = service?.getSettings()
                     val remote = result?.settings ?: mapOf()
                     val local = flagOverrides.dataSource.getOverrides()
-                    SettingResult(local + remote, result?.fetchTime ?: Instant.DISTANT_PAST)
+                    SettingResult(
+                        local + remote,
+                        result?.fetchTime ?: Instant.DISTANT_PAST,
+                        isAvailable = result?.isAvailable == true || local.isNotEmpty(),
+                    )
                 }
             }
         }
 
-        return service?.getSettings() ?: SettingResult(mapOf(), Instant.DISTANT_PAST)
+        return service?.getSettings() ?: SettingResult.empty
     }
 
     private fun getInMemorySettings(): InMemoryResult {
@@ -702,7 +722,11 @@ internal class Client private constructor(
                     val remote = result?.settingResult?.settings ?: mapOf()
                     val local = flagOverrides.dataSource.getOverrides()
                     InMemoryResult(
-                        SettingResult(remote + local, result?.settingResult?.fetchTime ?: Instant.DISTANT_PAST),
+                        SettingResult(
+                            remote + local,
+                            result?.settingResult?.fetchTime ?: Instant.DISTANT_PAST,
+                            isAvailable = result?.settingResult?.isAvailable == true || local.isNotEmpty(),
+                        ),
                         result?.cacheState ?: ClientCacheState.HAS_LOCAL_OVERRIDE_FLAG_DATA_ONLY,
                     )
                 }
@@ -712,7 +736,11 @@ internal class Client private constructor(
                     val remote = result?.settingResult?.settings ?: mapOf()
                     val local = flagOverrides.dataSource.getOverrides()
                     InMemoryResult(
-                        SettingResult(local + remote, result?.settingResult?.fetchTime ?: Instant.DISTANT_PAST),
+                        SettingResult(
+                            local + remote,
+                            result?.settingResult?.fetchTime ?: Instant.DISTANT_PAST,
+                            isAvailable = result?.settingResult?.isAvailable == true || local.isNotEmpty(),
+                        ),
                         result?.cacheState ?: ClientCacheState.HAS_LOCAL_OVERRIDE_FLAG_DATA_ONLY,
                     )
                 }
@@ -720,7 +748,7 @@ internal class Client private constructor(
         }
 
         return service?.getInMemoryState() ?: InMemoryResult(
-            SettingResult(mapOf(), Instant.DISTANT_PAST),
+            SettingResult.empty,
             ClientCacheState.NO_FLAG_DATA,
         )
     }
@@ -801,11 +829,14 @@ internal class Client private constructor(
         }
 
         fun closeAll() {
-            lock.withLock {
-                for (instance in instances) {
-                    instance.value.closeResources()
+            val instancesToClose =
+                lock.withLock {
+                    val clients = instances.values.toList()
+                    instances.clear()
+                    clients
                 }
-                instances.clear()
+            for (instance in instancesToClose) {
+                instance.closeResources()
             }
         }
     }

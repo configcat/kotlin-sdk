@@ -3,17 +3,12 @@ package com.configcat
 import com.configcat.model.Setting
 import kotlinx.atomicfu.locks.reentrantLock
 import kotlinx.atomicfu.locks.withLock
-import kotlin.concurrent.atomics.AtomicBoolean
-import kotlin.concurrent.atomics.AtomicReference
 
 /**
  * Events fired by [ConfigCatClient].
  */
 public class Hooks {
-    private val isClientReady = AtomicBoolean(false)
-    private val clientCacheState = AtomicReference(ClientCacheState.NO_FLAG_DATA)
-    private val onClientReadyWithState: MutableList<(ClientCacheState) -> Unit> = mutableListOf()
-    private val onClientReadyWithSnapshot: MutableList<(ConfigCatClientSnapshot) -> Unit> = mutableListOf()
+    private val onClientReady: MutableList<(ConfigCatClientSnapshot) -> Unit> = mutableListOf()
     private val onConfigChanged: MutableList<
         (
             Map<String, Setting>,
@@ -30,30 +25,13 @@ public class Hooks {
      * If it's using auto polling, the ready state is reached when the SDK has a valid config.json loaded into
      * memory either from cache or from HTTP. If the config couldn't be loaded neither from cache nor
      * from HTTP the `onClientReady` event fires when the auto polling's `maxInitWaitTimeInSeconds` is reached.
-     */
-    public fun addOnClientReady(handler: (ClientCacheState) -> Unit) {
-        lock.withLock {
-            if (isClientReady.load()) {
-                handler(clientCacheState.load())
-            } else {
-                onClientReadyWithState.add(handler)
-            }
-        }
-    }
-
-    /**
-     * This event is sent when the SDK reaches the ready state.
-     * If the SDK is configured with lazy load or manual polling it's considered ready right after instantiation.
-     * If it's using auto polling, the ready state is reached when the SDK has a valid config.json loaded into
-     * memory either from cache or from HTTP. If the config couldn't be loaded neither from cache nor
-     * from HTTP the `onClientReady` event fires when the auto polling's `maxInitWaitTimeInSeconds` is reached.
      *
      * Late subscriptions (through the `client.hooks` property) might not get notified
      * if the client reached the ready state before the subscription.
      */
-    public fun addOnClientReadyWithSnapshot(snapshotHandler: (ConfigCatClientSnapshot) -> Unit) {
+    public fun addOnClientReady(handler: (ConfigCatClientSnapshot) -> Unit) {
         lock.withLock {
-            onClientReadyWithSnapshot.add(snapshotHandler)
+            onClientReady.add(handler)
         }
     }
 
@@ -90,17 +68,15 @@ public class Hooks {
         snapshotBuilder: SnapshotBuilder,
         inMemoryResult: InMemoryResult,
     ) {
-        lock.withLock {
-            this.isClientReady.store(true)
-            this.clientCacheState.store(inMemoryResult.cacheState)
-            for (method in onClientReadyWithState) {
-                method(inMemoryResult.cacheState)
+        val clientReadyMethods =
+            lock.withLock {
+                onClientReady.toList()
             }
-            if (onClientReadyWithSnapshot.isNotEmpty()) {
-                val snapshot = snapshotBuilder.buildSnapshot(inMemoryResult)
-                for (method in onClientReadyWithSnapshot) {
-                    method(snapshot)
-                }
+
+        if (clientReadyMethods.isNotEmpty()) {
+            val snapshot = snapshotBuilder.buildSnapshot(inMemoryResult)
+            for (method in clientReadyMethods) {
+                method(snapshot)
             }
         }
     }
@@ -109,36 +85,41 @@ public class Hooks {
         snapshotBuilder: SnapshotBuilder,
         inMemoryResult: InMemoryResult,
     ) {
-        lock.withLock {
-            if (onConfigChanged.isNotEmpty()) {
-                val snapshot = snapshotBuilder.buildSnapshot(inMemoryResult)
-                for (method in onConfigChanged) {
-                    method(inMemoryResult.settingResult.settings, snapshot)
-                }
+        val configChangedMethods =
+            lock.withLock {
+                onConfigChanged.toList()
+            }
+        if (configChangedMethods.isNotEmpty()) {
+            val snapshot = snapshotBuilder.buildSnapshot(inMemoryResult)
+            for (method in configChangedMethods) {
+                method(inMemoryResult.settingResult.settings, snapshot)
             }
         }
     }
 
     internal fun invokeOnFlagEvaluated(details: EvaluationDetails) {
-        lock.withLock {
-            for (method in onFlagEvaluated) {
-                method(details)
+        val flagEvaluatedMethods =
+            lock.withLock {
+                onFlagEvaluated.toList()
             }
+        for (method in flagEvaluatedMethods) {
+            method(details)
         }
     }
 
     internal fun invokeOnError(error: String) {
-        lock.withLock {
-            for (method in onError) {
-                method(error)
+        val errorMethods =
+            lock.withLock {
+                onError.toList()
             }
+        for (method in errorMethods) {
+            method(error)
         }
     }
 
     internal fun clear() {
         lock.withLock {
-            onClientReadyWithSnapshot.clear()
-            onClientReadyWithState.clear()
+            onClientReady.clear()
             onConfigChanged.clear()
             onFlagEvaluated.clear()
             onError.clear()

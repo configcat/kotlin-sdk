@@ -6,24 +6,27 @@ import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import kotlin.concurrent.atomics.AtomicInt
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.seconds
-import kotlin.time.Instant
 import kotlin.time.TimeSource
 
 class ConfigServiceTests {
@@ -205,6 +208,92 @@ class ConfigServiceTests {
         }
 
     @Test
+    fun testCacheWritePropagatesCancellationException() =
+        runTest {
+            val cache =
+                object : ConfigCache {
+                    override suspend fun read(key: String): String? = null
+
+                    override suspend fun write(key: String, value: String) {
+                        throw CancellationException("cancelled cache write")
+                    }
+                }
+            val mockEngine =
+                MockEngine {
+                    respond(content = Data.formatJsonBodyWithString("test"), status = HttpStatusCode.OK)
+                }
+            val service = Services.createConfigService(mockEngine, manualPoll(), cache)
+
+            assertFailsWith<CancellationException> { service.refresh() }
+        }
+
+    @Test
+    fun testCloseDuringEvaluationReturnsEmptySettings() =
+        runTest {
+            val requestStarted = CompletableDeferred<Unit>()
+            val allowResponse = CompletableDeferred<Unit>()
+            val mockEngine =
+                MockEngine {
+                    requestStarted.complete(Unit)
+                    allowResponse.await()
+                    respond(content = Data.formatJsonBodyWithString("test"), status = HttpStatusCode.OK)
+                }
+            val service = Services.createConfigService(mockEngine, lazyLoad())
+            val evaluation = async { service.getSettings() }
+
+            requestStarted.await()
+            service.close()
+
+            assertTrue(evaluation.await().isEmpty())
+        }
+
+    @Test
+    fun testCloseDuringRefreshReturnsCachedResult() =
+        runTest {
+            val requestStarted = CompletableDeferred<Unit>()
+            val allowResponse = CompletableDeferred<Unit>()
+            val mockEngine =
+                MockEngine {
+                    requestStarted.complete(Unit)
+                    allowResponse.await()
+                    respond(content = Data.formatJsonBodyWithString("test"), status = HttpStatusCode.OK)
+                }
+            val service = Services.createConfigService(mockEngine, manualPoll())
+            val refresh = async { service.refresh() }
+
+            requestStarted.await()
+            service.close()
+
+            val result = refresh.await()
+            assertTrue(result.isSuccess)
+            assertEquals(RefreshErrorCode.NONE, result.errorCode)
+            assertNull(result.error)
+            assertNull(result.errorException)
+        }
+
+    @Test
+    fun testCallerCancellationAfterCloseStillPropagates() =
+        runTest {
+            val mockEngine =
+                MockEngine {
+                    respond(content = Data.formatJsonBodyWithString("test"), status = HttpStatusCode.OK)
+                }
+            val service = Services.createConfigService(mockEngine, manualPoll())
+            service.close()
+            val checksCompleted = CompletableDeferred<Unit>()
+
+            val evaluation =
+                async {
+                    currentCoroutineContext().cancel()
+                    assertFailsWith<CancellationException> { service.getSettings() }
+                    assertFailsWith<CancellationException> { service.refresh() }
+                    checksCompleted.complete(Unit)
+                }
+            assertFailsWith<CancellationException> { evaluation.await() }
+            assertTrue(checksCompleted.isCompleted)
+        }
+
+    @Test
     fun testConcurrentRefreshSharesFetchWhenCallerIsCancelled() =
         runTest {
             val allowResponse = CompletableDeferred<Unit>()
@@ -223,6 +312,7 @@ class ConfigServiceTests {
             TestUtils.awaitUntil { requestCount.load() == 1 }
             val waitingCaller = async(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) { service.refresh() }
             cancelledCaller.cancelAndJoin()
+            assertFailsWith<CancellationException> { cancelledCaller.await() }
             val laterCaller = async(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) { service.refresh() }
 
             try {

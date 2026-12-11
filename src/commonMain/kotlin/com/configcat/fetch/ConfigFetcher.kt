@@ -20,6 +20,7 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.etag
+import kotlinx.coroutines.CancellationException
 import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.time.Clock
@@ -170,6 +171,7 @@ internal class ConfigFetcher(
             logger.error(1102, message)
             return FetchResponse.failure(message, RefreshErrorCode.HTTP_REQUEST_TIMEOUT, true, e, cfRayId)
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             val message = ConfigCatLogMessages.getFetchFailedDueToUnexpectedError(cfRayId)
             logger.error(1103, message, e)
             return FetchResponse.failure(message, RefreshErrorCode.HTTP_REQUEST_FAILURE, true, e, cfRayId)

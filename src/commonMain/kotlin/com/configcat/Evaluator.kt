@@ -734,6 +734,9 @@ internal class Evaluator(
             } catch (e: NumberFormatException) {
                 throw InvalidConfigModelException("Comparison value is missing or invalid.")
             }
+            if (comparedTextLengthInt < 0) {
+                throw InvalidConfigModelException("Comparison value is missing or invalid.")
+            }
             if (userValueUTF8.size < comparedTextLengthInt) {
                 continue
             }

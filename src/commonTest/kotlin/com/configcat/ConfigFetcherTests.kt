@@ -1,17 +1,22 @@
 package com.configcat
 
+import com.configcat.evaluation.EvaluationTestLogger
 import com.configcat.fetch.RefreshErrorCode
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.ktor.util.PlatformUtils
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -22,6 +27,36 @@ class ConfigFetcherTests {
     fun tearDown() {
         Services.reset()
     }
+
+    @Test
+    fun testFetchPropagatesCancellationException() =
+        runTest {
+            val testLogger = EvaluationTestLogger()
+            val mockEngine = MockEngine { throw CancellationException("cancelled fetch") }
+            val options = ConfigCatOptions().apply { logger = testLogger }
+            val fetcher = Services.createFetcher(mockEngine, options = options)
+
+            assertFailsWith<CancellationException> { fetcher.fetch("") }
+            assertFalse(testLogger.getLogList().any { it.logMessage.contains("[1103]") })
+        }
+
+    @Test
+    fun testCancelledFetchCallerPropagatesCancellation() =
+        runTest {
+            val requestStarted = CompletableDeferred<Unit>()
+            val allowResponse = CompletableDeferred<Unit>()
+            val mockEngine =
+                MockEngine {
+                    requestStarted.complete(Unit)
+                    allowResponse.await()
+                    respond(content = TEST_BODY, status = HttpStatusCode.OK)
+                }
+            val fetcher = Services.createFetcher(mockEngine)
+            val fetch = async { fetcher.fetch("") }
+            requestStarted.await()
+            fetch.cancel()
+            assertFailsWith<CancellationException> { fetch.await() }
+        }
 
     @Test
     fun testFetchSuccess() =

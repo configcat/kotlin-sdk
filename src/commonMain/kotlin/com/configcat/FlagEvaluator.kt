@@ -6,6 +6,7 @@ import com.configcat.log.InternalLogger
 import com.configcat.log.LogLevel
 import com.configcat.model.Setting
 import com.configcat.model.SettingType
+import kotlinx.coroutines.CancellationException
 import kotlin.time.Instant
 
 internal class FlagEvaluator(
@@ -65,6 +66,7 @@ internal class FlagEvaluator(
                 null,
             ).value
         } catch (exception: Exception) {
+            if (exception is CancellationException) throw exception
             return handleEvaluationError(
                 key,
                 defaultValue,
@@ -129,6 +131,7 @@ internal class FlagEvaluator(
                 null,
             )
         } catch (exception: Exception) {
+            if (exception is CancellationException) throw exception
             return handleEvaluationError(
                 key,
                 defaultValue,
@@ -182,10 +185,9 @@ internal class FlagEvaluator(
         settingTypeInt: Int,
         defaultValue: Any?,
     ): String? {
-        val settingType = settingTypeInt.toSettingTypeOrNull()
-        if (settingType == null) {
-            return "The setting type is not valid. Only String, Int, Double or Boolean types are supported."
-        }
+        val settingType =
+            settingTypeInt.toSettingTypeOrNull()
+                ?: return "The setting type is not valid. Only String, Int, Double or Boolean types are supported."
         if (defaultValue == null) {
             return null
         }

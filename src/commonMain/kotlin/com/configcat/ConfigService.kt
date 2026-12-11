@@ -9,6 +9,7 @@ import com.configcat.model.Entry
 import com.configcat.model.Setting
 import kotlinx.atomicfu.locks.reentrantLock
 import kotlinx.atomicfu.locks.withLock
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -17,7 +18,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -30,11 +33,12 @@ import kotlin.time.Instant
 internal data class SettingResult(
     val settings: Map<String, Setting>,
     val fetchTime: Instant,
+    val isAvailable: Boolean = true,
 ) {
-    fun isEmpty(): Boolean = this === empty
+    fun isEmpty(): Boolean = !isAvailable
 
     companion object {
-        val empty: SettingResult = SettingResult(emptyMap(), Instant.DISTANT_PAST)
+        val empty: SettingResult = SettingResult(emptyMap(), Instant.DISTANT_PAST, isAvailable = false)
     }
 }
 
@@ -74,6 +78,7 @@ internal class ConfigService(
     private val offline = AtomicBoolean(isOffline)
     private val mode = options.pollingMode
     private val cachedEntry = AtomicReference(Entry.empty)
+    private val readyDeferred = CompletableDeferred<ClientCacheState>()
     private var pollingJob: Job? = null
     private val fetchingJob: AtomicReference<Deferred<EntryResult>> = AtomicReference(completedTask)
 
@@ -107,7 +112,7 @@ internal class ConfigService(
     fun getInMemoryState(): InMemoryResult {
         val entry = cachedEntry.load()
         return InMemoryResult(
-            SettingResult(entry.config.settings ?: mapOf(), entry.fetchTime),
+            SettingResult(entry.config.settings ?: mapOf(), entry.fetchTime, isAvailable = !entry.isEmpty()),
             determineCacheState(entry),
         )
     }
@@ -171,13 +176,19 @@ internal class ConfigService(
         return RefreshResult(result.errorMessage == null, result.errorMessage, result.errorCode, result.exception)
     }
 
+    suspend fun waitForReady(): ClientCacheState = readyDeferred.await()
+
     @Suppress("ComplexMethod")
     private suspend fun fetchIfOlder(
         threshold: Instant,
         preferCached: Boolean = false,
     ): EntryResult {
+        currentCoroutineContext().ensureActive()
+        if (closed.load()) return EntryResult.success(cachedEntry.load())
         // Sync up with the cache and use it when it's not expired.
         val fromCache = readCache()
+        currentCoroutineContext().ensureActive()
+        if (closed.load()) return EntryResult.success(cachedEntry.load())
         var current = cachedEntry.load()
         if (!fromCache.isEmpty() &&
             (current.isEmpty() || (fromCache.eTag != current.eTag && fromCache.fetchTime > current.fetchTime)) &&
@@ -204,6 +215,7 @@ internal class ConfigService(
                     val task =
                         coroutineScope.async {
                             val current = cachedEntry.load()
+                            if (closed.load()) return@async EntryResult.success(current)
                             if (!current.isExpired(threshold) || isOffline) {
                                 initializeAndReportCacheState()
                                 return@async EntryResult(current, null, RefreshErrorCode.NONE, null)
@@ -244,7 +256,14 @@ internal class ConfigService(
                 }
             }
 
-        return fetchTask.await()
+        return try {
+            fetchTask.await()
+        } catch (exception: CancellationException) {
+            // Closing the service cancels its fetch, but must not cancel an active caller.
+            currentCoroutineContext().ensureActive()
+            if (!closed.load()) throw exception
+            EntryResult.success(cachedEntry.load())
+        }
     }
 
     private suspend fun fetchConfig(): EntryResult {
@@ -283,8 +302,10 @@ internal class ConfigService(
     private fun initializeAndReportCacheState() {
         initialized.store(true)
         if (cacheStateReported.compareAndSet(expectedValue = false, newValue = true)) {
+            val inMemoryState = getInMemoryState()
+            readyDeferred.complete(inMemoryState.cacheState)
             coroutineScope.launch {
-                hooks.invokeOnClientReady(snapshotBuilder, getInMemoryState())
+                hooks.invokeOnClientReady(snapshotBuilder, inMemoryState)
             }
         }
     }
@@ -301,6 +322,7 @@ internal class ConfigService(
             if (cached.isEmpty() || cached == cachedEntry.load().cacheString) return Entry.empty
             Entry.fromString(cached)
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             logger.error(2200, ConfigCatLogMessages.CONFIG_SERVICE_CACHE_READ_ERROR, e)
             Entry.empty
         }
@@ -311,6 +333,7 @@ internal class ConfigService(
             try {
                 cache.write(cacheKey, entry.cacheString)
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 logger.error(2201, ConfigCatLogMessages.CONFIG_SERVICE_CACHE_WRITE_ERROR, e)
             }
         }
@@ -323,6 +346,7 @@ internal class ConfigService(
 
     override fun close() {
         if (!closed.compareAndSet(expectedValue = false, newValue = true)) return
+        readyDeferred.complete(determineCacheState(cachedEntry.load()))
         configFetcher.close()
         options.stateMonitor?.close()
         coroutineScope.cancel()

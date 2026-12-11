@@ -1,5 +1,6 @@
 package com.configcat
 
+import com.configcat.evaluation.EvaluationTestLogger
 import com.configcat.model.Condition
 import com.configcat.model.Config
 import com.configcat.model.PercentageOption
@@ -14,15 +15,78 @@ import com.configcat.override.OverrideDataSource
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpStatusCode
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.test.runTest
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 class OverrideTests {
     @AfterTest
     fun tearDown() {
         ConfigCatClient.closeAll()
+    }
+
+    @Test
+    fun testConfigAvailabilityWithOverrides() =
+        runTest {
+            for (behavior in OverrideBehavior.entries) {
+                for (remoteAvailable in listOf(false, true)) {
+                    for (localAvailable in listOf(false, true)) {
+                        val testLogger = EvaluationTestLogger()
+                        val readySnapshot = CompletableDeferred<ConfigCatClientSnapshot>()
+                        val mockEngine = MockEngine { respond(content = """{"p":null,"f":{}}""", status = HttpStatusCode.OK) }
+                        val client =
+                            ConfigCatClient(TestUtils.randomSdkKey()) {
+                                httpEngine = mockEngine
+                                pollingMode = manualPoll()
+                                logger = testLogger
+                                hooks.addOnClientReady { readySnapshot.complete(it) }
+                                flagOverrides = {
+                                    this.behavior = behavior
+                                    dataSource =
+                                        OverrideDataSource.map(
+                                            if (localAvailable) mapOf("local" to true) else emptyMap(),
+                                        )
+                                }
+                            }
+                        client.waitForReady()
+                        val initialExpectedError =
+                            if (behavior == OverrideBehavior.LOCAL_ONLY || localAvailable) {
+                                EvaluationErrorCode.SETTING_KEY_MISSING
+                            } else {
+                                EvaluationErrorCode.CONFIG_JSON_NOT_AVAILABLE
+                            }
+                        assertEquals(initialExpectedError, readySnapshot.await().getValueDetails("missing", false).errorCode)
+                        if (remoteAvailable && behavior != OverrideBehavior.LOCAL_ONLY) {
+                            assertTrue(client.forceRefresh().isSuccess)
+                        }
+
+                        val available = behavior == OverrideBehavior.LOCAL_ONLY || remoteAvailable || localAvailable
+                        val expectedError =
+                            if (available) EvaluationErrorCode.SETTING_KEY_MISSING else EvaluationErrorCode.CONFIG_JSON_NOT_AVAILABLE
+                        assertEquals(expectedError, client.getValueDetails("missing", false).errorCode)
+                        assertEquals(expectedError, client.snapshot().getValueDetails("missing", false).errorCode)
+                        testLogger.resetLogList()
+
+                        client.getAllKeys()
+                        client.getAllValues()
+                        client.getAllValueDetails()
+                        client.snapshot().getAllKeys()
+                        assertEquals(
+                            if (available) 0 else 4,
+                            testLogger.getLogList().count { it.logMessage.contains("[1000]") },
+                        )
+                        client.close()
+                    }
+                }
+            }
+        }
+
+    @Test
+    fun testUnavailableSettingsCopyPreservesAvailability() {
+        assertTrue(SettingResult.empty.copy().isEmpty())
     }
 
     @Test
@@ -110,6 +174,51 @@ class OverrideTests {
             assertEquals(false, client.getValue("fakeKey", true))
             assertEquals(true, client.getValue("nonexisting", false))
             assertEquals(1, mockEngine.requestHistory.size)
+        }
+
+    @Test
+    fun testHashedStartsEndsWithComparisonLengths() =
+        runTest {
+            for (comparator in 22..25) {
+                for (length in listOf(-5, Int.MIN_VALUE, 0, 5, 6)) {
+                    val hash = ("test-saltfakeKey").encodeToByteArray().sha256Hex()
+                    val config =
+                        """
+                        {
+                          "p":{"u":"test","s":"test-salt"},
+                          "f":{"fakeKey":{
+                            "t":1,"v":{"s":"noMatch"},"i":"defaultId",
+                            "r":[{
+                              "c":[{"u":{"a":"Identifier","c":$comparator,"l":["${length}_$hash"]}}],
+                              "s":{"v":{"s":"match"},"i":"matchId"}
+                            }]
+                          }}
+                        }
+                        """.trimIndent().parseConfigJson()
+                    val client =
+                        ConfigCatClient(TestUtils.randomSdkKey()) {
+                            flagOverrides = {
+                                behavior = OverrideBehavior.LOCAL_ONLY
+                                dataSource = OverrideDataSource.config(config)
+                            }
+                        }
+                    val user = ConfigCatUser("hello")
+                    val details = client.getValueDetails("fakeKey", "fallback", user)
+                    val description = "comparator=$comparator, length=$length"
+                    if (length < 0) {
+                        assertEquals(EvaluationErrorCode.INVALID_CONFIG_MODEL, details.errorCode, description)
+                        assertEquals("fallback", details.value, description)
+                        assertTrue(details.isDefaultValue, description)
+                        assertEquals("fallback", client.getValue("fakeKey", "fallback", user), description)
+                    } else {
+                        val negated = comparator == 23 || comparator == 25
+                        val matches = (length == 0) != negated
+                        assertEquals(EvaluationErrorCode.NONE, details.errorCode, description)
+                        assertEquals(if (matches) "match" else "noMatch", details.value, description)
+                    }
+                    client.close()
+                }
+            }
         }
 
     @Test
