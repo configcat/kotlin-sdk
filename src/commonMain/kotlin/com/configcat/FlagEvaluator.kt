@@ -7,6 +7,7 @@ import com.configcat.log.LogLevel
 import com.configcat.model.Setting
 import com.configcat.model.SettingType
 import kotlinx.coroutines.CancellationException
+import kotlin.reflect.KClass
 import kotlin.time.Instant
 
 internal class FlagEvaluator(
@@ -21,6 +22,7 @@ internal class FlagEvaluator(
         user: ConfigCatUser?,
         methodName: String,
         allowAnyReturnType: Boolean,
+        expectedType: KClass<*>? = null,
     ): Any? {
         require(key.isNotEmpty()) { "'key' cannot be empty." }
 
@@ -40,7 +42,7 @@ internal class FlagEvaluator(
             return defaultValue
         }
         if (!allowAnyReturnType) {
-            val validationResult = validateValueType(setting.type, defaultValue)
+            val validationResult = validateValueType(setting.type, defaultValue, expectedType)
             if (validationResult != null) {
                 return handleEvaluationError(
                     key,
@@ -86,6 +88,7 @@ internal class FlagEvaluator(
         user: ConfigCatUser?,
         methodName: String,
         allowAnyReturnType: Boolean,
+        expectedType: KClass<*>? = null,
     ): EvaluationDetails {
         require(key.isNotEmpty()) { "'key' cannot be empty." }
 
@@ -105,7 +108,7 @@ internal class FlagEvaluator(
             return details
         }
         if (!allowAnyReturnType) {
-            val validationResult = validateValueType(setting.type, defaultValue)
+            val validationResult = validateValueType(setting.type, defaultValue, expectedType)
             if (validationResult != null) {
                 return handleEvaluationError(
                     key,
@@ -184,23 +187,25 @@ internal class FlagEvaluator(
     private fun validateValueType(
         settingTypeInt: Int,
         defaultValue: Any?,
+        expectedType: KClass<*>?,
     ): String? {
         val settingType =
             settingTypeInt.toSettingTypeOrNull()
                 ?: return "The setting type is not valid. Only String, Int, Double or Boolean types are supported."
-        if (defaultValue == null) {
+        val valueType = expectedType ?: defaultValue?.let { it::class }
+        if (valueType == null) {
             return null
         }
-        val isString = defaultValue is String && settingType == SettingType.STRING
-        val isBoolean = defaultValue is Boolean && settingType == SettingType.BOOLEAN
-        val isInt = defaultValue is Int && (settingType == SettingType.INT || settingType == SettingType.JS_NUMBER)
+        val isString = valueType == String::class && settingType == SettingType.STRING
+        val isBoolean = valueType == Boolean::class && settingType == SettingType.BOOLEAN
+        val isInt = valueType == Int::class && (settingType == SettingType.INT || settingType == SettingType.JS_NUMBER)
         val isDouble =
-            defaultValue is Double &&
+            valueType == Double::class &&
                 (settingType == SettingType.DOUBLE || settingType == SettingType.JS_NUMBER)
         if (!(isString || isBoolean || isInt || isDouble)) {
             return "The type of a setting must match the type of the specified default value. " +
                 "Setting's type was {" + settingType + "} but the default value's type was {" +
-                defaultValue::class.toString() + "}. Please use a default value which corresponds to the setting " +
+                valueType.toString() + "}. Please use a default value which corresponds to the setting " +
                 "type {" + settingType + "}. Learn more: " +
                 "https://configcat.com/docs/sdk-reference/kotlin/#setting-type-mapping"
         }

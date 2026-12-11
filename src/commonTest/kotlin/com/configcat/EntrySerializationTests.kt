@@ -99,16 +99,19 @@ class EntrySerializationTests {
         }
 
     @Test
-    fun testDeserializeInvalidETag() =
+    fun testSerializeAndDeserializeEmptyETag() =
         runTest {
-            val fetchTimeTest = Clock.System.now().toEpochMilliseconds()
-            val cacheValue = "${fetchTimeTest}\n\nTestjson"
+            val json = Data.formatJsonBodyWithString("test")
+            val fetchTime = Instant.fromEpochMilliseconds(1686756435844L)
+            val original = Entry(Constants.json.decodeFromString(json), "", json, fetchTime)
+            assertEquals("1686756435844\n\n$json", original.cacheString)
 
-            val exception =
-                assertFailsWith<IllegalArgumentException> {
-                    Entry.fromString(cacheValue)
-                }
-            assertEquals("Empty eTag value.", exception.message)
+            val restored = Entry.fromString(original.cacheString)
+            assertEquals("", restored.eTag)
+            assertEquals(fetchTime, restored.fetchTime)
+            assertEquals(json, restored.configJson)
+            assertEquals("test", restored.config.settings?.get("fakeKey")?.settingValue?.stringValue)
+            assertEquals(original.cacheString, restored.cacheString)
         }
 
     @Test
@@ -130,5 +133,11 @@ class EntrySerializationTests {
                     Entry.fromString(cacheValueWrongJson)
                 }
             assertEquals("Invalid config JSON content: wrongjson", exception2.message)
+
+            val exception3 =
+                assertFailsWith<IllegalArgumentException> {
+                    Entry.fromString("${fetchTimeTest}\n\nwrongjson")
+                }
+            assertEquals("Invalid config JSON content: wrongjson", exception3.message)
         }
 }

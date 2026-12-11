@@ -692,6 +692,29 @@ class ConfigServiceTests {
         }
 
     @Test
+    fun testReloadCacheAfterFetchingWithoutETag() =
+        runTest {
+            val cache = SingleValueCache("")
+            val fetchEngine =
+                MockEngine {
+                    respond(content = Data.formatJsonBodyWithString("test"), status = HttpStatusCode.OK)
+                }
+            val original = Services.createConfigService(fetchEngine, manualPoll(), cache)
+            assertTrue(original.refresh().isSuccess)
+            val cached = Entry.fromString(cache.read(original.cacheKey))
+            assertEquals("", cached.eTag)
+            assertEquals("test", cached.config.settings?.get("fakeKey")?.settingValue?.stringValue)
+            original.close()
+
+            val offlineEngine = MockEngine { error("Offline service should not make a request") }
+            val restored = Services.createConfigService(offlineEngine, manualPoll(), cache, offline = true)
+            val settings = restored.getSettings()
+            assertEquals("test", settings.settings["fakeKey"]?.settingValue?.stringValue)
+            assertEquals(cached.fetchTime, settings.fetchTime)
+            assertEquals(0, offlineEngine.requestHistory.size)
+        }
+
+    @Test
     fun testCacheTTLRespectsExternalCache() =
         runTest {
             val mockEngine =

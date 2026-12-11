@@ -2,6 +2,7 @@ package com.configcat
 
 import com.configcat.log.ConfigCatLogMessages
 import com.configcat.log.InternalLogger
+import kotlin.reflect.KClass
 
 /**
  * Represents the state of `ConfigCatClient` captured at a specific point in time.
@@ -67,7 +68,7 @@ public inline fun <reified T> ConfigCatClientSnapshot.getValue(
         "Only the following types are supported: String, Boolean, Int, Double (both nullable and non-nullable)."
     }
 
-    return getValueFromSnapshotInternal(this, key, defaultValue, user) as T
+    return getValueFromSnapshotInternal(this, key, defaultValue, user, T::class) as T
 }
 
 @PublishedApi
@@ -76,11 +77,13 @@ internal fun getValueFromSnapshotInternal(
     key: String,
     defaultValue: Any?,
     user: ConfigCatUser?,
-): Any? {
-    val snap = snapshot as? Snapshot
-    return snap?.eval(key, defaultValue, user, allowAnyReturnType = false)
-        ?: snapshot.getAnyValue(key, defaultValue, user)
-}
+    expectedType: KClass<*>,
+): Any? =
+    if (snapshot is Snapshot) {
+        snapshot.eval(key, defaultValue, user, allowAnyReturnType = false, expectedType = expectedType)
+    } else {
+        snapshot.getAnyValue(key, defaultValue, user)
+    }
 
 /**
  * Gets the value and evaluation details of a feature flag or setting identified by the given [key].
@@ -105,11 +108,11 @@ public inline fun <reified T> ConfigCatClientSnapshot.getValueDetails(
         "Only the following types are supported: String, Boolean, Int, Double (both nullable and non-nullable)."
     }
 
-    val details = getValueDetailsFromSnapshotInternal(this, key, defaultValue, user)
+    val details = getValueDetailsFromSnapshotInternal(this, key, defaultValue, user, T::class)
     return TypedEvaluationDetails(
         details.key,
         details.variationId,
-        user,
+        details.user,
         details.isDefaultValue,
         details.error,
         details.errorCode,
@@ -127,11 +130,13 @@ internal fun getValueDetailsFromSnapshotInternal(
     key: String,
     defaultValue: Any?,
     user: ConfigCatUser?,
-): EvaluationDetails {
-    val snap = snapshot as? Snapshot
-    return snap?.evalDetails(key, defaultValue, user, allowAnyReturnType = false)
-        ?: snapshot.getAnyValueDetails(key, defaultValue, user)
-}
+    expectedType: KClass<*>,
+): EvaluationDetails =
+    if (snapshot is Snapshot) {
+        snapshot.evalDetails(key, defaultValue, user, allowAnyReturnType = false, expectedType = expectedType)
+    } else {
+        snapshot.getAnyValueDetails(key, defaultValue, user)
+    }
 
 internal class Snapshot(
     private val flagEvaluator: FlagEvaluator,
@@ -145,6 +150,7 @@ internal class Snapshot(
         defaultValue: Any?,
         user: ConfigCatUser?,
         allowAnyReturnType: Boolean,
+        expectedType: KClass<*>? = null,
     ): Any? {
         require(key.isNotEmpty()) { "'key' cannot be empty." }
 
@@ -156,6 +162,7 @@ internal class Snapshot(
             evalUser,
             "Snapshot.getValue",
             allowAnyReturnType,
+            expectedType,
         )
     }
 
@@ -170,6 +177,7 @@ internal class Snapshot(
         defaultValue: Any?,
         user: ConfigCatUser?,
         allowAnyReturnType: Boolean,
+        expectedType: KClass<*>? = null,
     ): EvaluationDetails {
         require(key.isNotEmpty()) { "'key' cannot be empty." }
 
@@ -181,6 +189,7 @@ internal class Snapshot(
             evalUser,
             "Snapshot.getValueDetails",
             allowAnyReturnType,
+            expectedType,
         )
     }
 

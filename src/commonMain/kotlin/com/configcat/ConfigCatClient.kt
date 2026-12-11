@@ -17,6 +17,7 @@ import kotlinx.atomicfu.locks.reentrantLock
 import kotlinx.atomicfu.locks.withLock
 import kotlinx.coroutines.CancellationException
 import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.reflect.KClass
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
@@ -319,7 +320,7 @@ public suspend inline fun <reified T> ConfigCatClient.getValue(
         "Only the following types are supported: String, Boolean, Int, Double (both nullable and non-nullable)."
     }
 
-    return getValueInternal(this, key, defaultValue, user) as T
+    return getValueInternal(this, key, defaultValue, user, T::class) as T
 }
 
 @PublishedApi
@@ -328,11 +329,13 @@ internal suspend fun getValueInternal(
     key: String,
     defaultValue: Any?,
     user: ConfigCatUser?,
-): Any? {
-    val client = configCatClient as? Client
-    return client?.eval(key, defaultValue, user, allowAnyReturnType = false)
-        ?: configCatClient.getAnyValue(key, defaultValue, user)
-}
+    expectedType: KClass<*>,
+): Any? =
+    if (configCatClient is Client) {
+        configCatClient.eval(key, defaultValue, user, allowAnyReturnType = false, expectedType = expectedType)
+    } else {
+        configCatClient.getAnyValue(key, defaultValue, user)
+    }
 
 /**
  * Gets the value and evaluation details of a feature flag or setting identified by the given [key].
@@ -357,11 +360,11 @@ public suspend inline fun <reified T> ConfigCatClient.getValueDetails(
         "Only the following types are supported: String, Boolean, Int, Double (both nullable and non-nullable)."
     }
 
-    val details = getValueDetailsInternal(this, key, defaultValue, user)
+    val details = getValueDetailsInternal(this, key, defaultValue, user, T::class)
     return TypedEvaluationDetails(
         details.key,
         details.variationId,
-        user,
+        details.user,
         details.isDefaultValue,
         details.error,
         details.errorCode,
@@ -379,11 +382,13 @@ internal suspend fun getValueDetailsInternal(
     key: String,
     defaultValue: Any?,
     user: ConfigCatUser?,
-): EvaluationDetails {
-    val client = configCatClient as? Client
-    return client?.evalDetails(key, defaultValue, user, allowAnyReturnType = false)
-        ?: configCatClient.getAnyValueDetails(key, defaultValue, user)
-}
+    expectedType: KClass<*>,
+): EvaluationDetails =
+    if (configCatClient is Client) {
+        configCatClient.evalDetails(key, defaultValue, user, allowAnyReturnType = false, expectedType = expectedType)
+    } else {
+        configCatClient.getAnyValueDetails(key, defaultValue, user)
+    }
 
 internal class Client private constructor(
     private val sdkKey: String,
@@ -428,6 +433,7 @@ internal class Client private constructor(
         defaultValue: Any?,
         user: ConfigCatUser?,
         allowAnyReturnType: Boolean,
+        expectedType: KClass<*>? = null,
     ): Any? {
         require(key.isNotEmpty()) { "'key' cannot be empty." }
 
@@ -440,6 +446,7 @@ internal class Client private constructor(
             evalUser,
             "getValue",
             allowAnyReturnType,
+            expectedType,
         )
     }
 
@@ -454,6 +461,7 @@ internal class Client private constructor(
         defaultValue: Any?,
         user: ConfigCatUser?,
         allowAnyReturnType: Boolean,
+        expectedType: KClass<*>? = null,
     ): EvaluationDetails {
         require(key.isNotEmpty()) { "'key' cannot be empty." }
 
@@ -467,6 +475,7 @@ internal class Client private constructor(
             evalUser,
             "getValueDetails",
             allowAnyReturnType,
+            expectedType,
         )
     }
 

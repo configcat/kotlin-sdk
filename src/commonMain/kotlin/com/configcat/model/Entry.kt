@@ -35,7 +35,6 @@ internal data class Entry(
             require(fetchTimeRaw.isValidDate()) { "Invalid fetch time: $fetchTimeRaw" }
             val fetchTimeUnixMillis = fetchTimeRaw.toLong()
             val eTag = cacheValue.substring(fetchTimeIndex + 1, eTagIndex)
-            require(eTag.isNotEmpty()) { "Empty eTag value." }
             val configJson = cacheValue.substring(eTagIndex + 1)
             require(configJson.isNotEmpty()) { "Empty config json value." }
             return try {

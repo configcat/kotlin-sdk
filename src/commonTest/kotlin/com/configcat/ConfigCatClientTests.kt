@@ -43,6 +43,77 @@ class ConfigCatClientTests {
     }
 
     @Test
+    fun testNullableTypedEvaluationsValidateRequestedType() =
+        runTest {
+            val mockEngine =
+                MockEngine {
+                    respond(
+                        content =
+                            """
+                            {"p":null,"f":{
+                              "bool":{"t":0,"v":{"b":true}},
+                              "string":{"t":1,"v":{"s":"text"}},
+                              "int":{"t":2,"v":{"i":42}},
+                              "double":{"t":3,"v":{"d":3.5}}
+                            }}
+                            """.trimIndent(),
+                        status = HttpStatusCode.OK,
+                    )
+                }
+            val evaluations = mutableListOf<EvaluationDetails>()
+            val client =
+                ConfigCatClient(TestUtils.randomSdkKey()) {
+                    httpEngine = mockEngine
+                    pollingMode = manualPoll()
+                    hooks.addOnFlagEvaluated { evaluations.add(it) }
+                }
+            assertTrue(client.forceRefresh().isSuccess)
+            val snapshot = client.snapshot()
+
+            for (key in listOf("bool", "string", "int", "double")) {
+                assertNullableEvaluation<Boolean>(client, snapshot, evaluations, key, if (key == "bool") true else null)
+                assertNullableEvaluation<String>(client, snapshot, evaluations, key, if (key == "string") "text" else null)
+                assertNullableEvaluation<Int>(client, snapshot, evaluations, key, if (key == "int") 42 else null)
+                assertNullableEvaluation<Double>(client, snapshot, evaluations, key, if (key == "double") 3.5 else null)
+            }
+
+            assertEquals(true, client.getAnyValue("bool", null, null))
+            assertEquals(true, snapshot.getAnyValue("bool", null, null))
+        }
+
+    private suspend inline fun <reified T : Any> assertNullableEvaluation(
+        client: ConfigCatClient,
+        snapshot: ConfigCatClientSnapshot,
+        evaluations: MutableList<EvaluationDetails>,
+        key: String,
+        expected: T?,
+    ) {
+        val expectedCode =
+            if (expected == null) EvaluationErrorCode.SETTING_VALUE_TYPE_MISMATCH else EvaluationErrorCode.NONE
+        val context = "$key as ${T::class}"
+
+        evaluations.clear()
+        assertEquals(expected, client.getValue<T?>(key, null), context)
+        assertEquals(listOf(expectedCode), evaluations.map { it.errorCode }, context)
+        evaluations.clear()
+        val details = client.getValueDetails<T?>(key, null)
+        assertEquals(expected, details.value, context)
+        assertEquals(expectedCode, details.errorCode, context)
+        assertEquals(expected == null, details.isDefaultValue, context)
+        assertEquals(listOf(expectedCode), evaluations.map { it.errorCode }, context)
+
+        evaluations.clear()
+        assertEquals(expected, snapshot.getValue<T?>(key, null), context)
+        assertEquals(listOf(expectedCode), evaluations.map { it.errorCode }, context)
+        evaluations.clear()
+        val snapshotDetails = snapshot.getValueDetails<T?>(key, null)
+        assertEquals(expected, snapshotDetails.value, context)
+        assertEquals(expectedCode, snapshotDetails.errorCode, context)
+        assertEquals(expected == null, snapshotDetails.isDefaultValue, context)
+        assertEquals(listOf(expectedCode), evaluations.map { it.errorCode }, context)
+    }
+
+    @Test
     fun testGetValue() =
         runTest {
             val mockEngine =
@@ -1027,6 +1098,45 @@ class ConfigCatClientTests {
 
             value = client.getValue("key", "")
             assertEquals("default", value)
+        }
+
+    @Test
+    fun testTypedDetailsReportEvaluatedUser() =
+        runTest {
+            val mockEngine =
+                MockEngine {
+                    respond(content = Data.formatConfigWithRules(), status = HttpStatusCode.OK)
+                }
+            val client =
+                ConfigCatClient(TestUtils.randomSdkKey()) {
+                    httpEngine = mockEngine
+                    pollingMode = manualPoll()
+                }
+            assertTrue(client.forceRefresh().isSuccess)
+            val defaultUser = ConfigCatUser("test@test1.com")
+            val explicitUser = ConfigCatUser("test@test2.com")
+            client.setDefaultUser(defaultUser)
+            val snapshot = client.snapshot()
+
+            val defaultDetails = client.getValueDetails("key", "")
+            assertSame(defaultUser, defaultDetails.user)
+            assertEquals("fake1", defaultDetails.value)
+            val explicitDetails = client.getValueDetails("key", "", explicitUser)
+            assertSame(explicitUser, explicitDetails.user)
+            assertEquals("fake2", explicitDetails.value)
+
+            val snapshotDefaultDetails = snapshot.getValueDetails("key", "")
+            assertSame(defaultUser, snapshotDefaultDetails.user)
+            assertEquals("fake1", snapshotDefaultDetails.value)
+            val snapshotExplicitDetails = snapshot.getValueDetails("key", "", explicitUser)
+            assertSame(explicitUser, snapshotExplicitDetails.user)
+            assertEquals("fake2", snapshotExplicitDetails.value)
+
+            assertSame(defaultUser, client.getValueDetails("missing", "").user)
+            assertSame(defaultUser, snapshot.getValueDetails("missing", "").user)
+            client.clearDefaultUser()
+            assertNull(client.getValueDetails("key", "").user)
+            assertSame(defaultUser, snapshot.getValueDetails("key", "").user)
         }
 
     @Test
