@@ -340,19 +340,30 @@ internal class Evaluator(
         }
 
         val settingType = prerequisiteFlagSetting.type.toSettingTypeOrNull()
-        if (settingType == SettingType.JS_NUMBER &&
+        if (
             (
-                prerequisiteFlagCondition.value?.doubleValue == null &&
+                settingType == SettingType.JS_NUMBER &&
+                    (
+                        prerequisiteFlagCondition.value?.doubleValue == null &&
+                            prerequisiteFlagCondition.value?.integerValue == null
+                    )
+            ) ||
+            (
+                settingType == SettingType.BOOLEAN &&
+                    prerequisiteFlagCondition.value?.booleanValue == null
+            ) ||
+            (
+                settingType == SettingType.STRING &&
+                    prerequisiteFlagCondition.value?.stringValue == null
+            ) ||
+            (
+                settingType == SettingType.INT &&
                     prerequisiteFlagCondition.value?.integerValue == null
             ) ||
-            settingType == SettingType.BOOLEAN &&
-            prerequisiteFlagCondition.value?.booleanValue == null ||
-            settingType == SettingType.STRING &&
-            prerequisiteFlagCondition.value?.stringValue == null ||
-            settingType == SettingType.INT &&
-            prerequisiteFlagCondition.value?.integerValue == null ||
-            settingType == SettingType.DOUBLE &&
-            prerequisiteFlagCondition.value?.doubleValue == null
+            (
+                settingType == SettingType.DOUBLE &&
+                    prerequisiteFlagCondition.value?.doubleValue == null
+            )
         ) {
             throw InvalidConfigModelException(
                 "Type mismatch between comparison value '${prerequisiteFlagCondition.value}' and prerequisite flag " +

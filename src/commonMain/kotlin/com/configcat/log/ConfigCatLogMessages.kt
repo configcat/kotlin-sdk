@@ -167,20 +167,20 @@ internal object ConfigCatLogMessages {
      * Log message for Fetch Failed Due To Unexpected Http Response error. The log eventId is 1101.
      *
      * @param responseCode    The http response code.
-     * @param responseMessage The http response message.
+     * @param reason The http response message.
      * @param cfRayId The CF-Ray ID from the response header, if available.
      * @return The formatted error message.
      */
     fun getFetchFailedDueToUnexpectedHttpResponse(
         responseCode: Int,
-        responseMessage: String,
+        reason: String,
         cfRayId: String?,
     ): String {
         if (cfRayId != null) {
-            return "$FETCH_FAILED_DUE_TO_UNEXPECTED_HTTP_RESPONSE $responseCode $responseMessage " +
+            return "$FETCH_FAILED_DUE_TO_UNEXPECTED_HTTP_RESPONSE $responseCode $reason " +
                 cfRayIdPostFix(cfRayId)
         }
-        return "$FETCH_FAILED_DUE_TO_UNEXPECTED_HTTP_RESPONSE $responseCode $responseMessage"
+        return "$FETCH_FAILED_DUE_TO_UNEXPECTED_HTTP_RESPONSE $responseCode $reason"
     }
 
     /**

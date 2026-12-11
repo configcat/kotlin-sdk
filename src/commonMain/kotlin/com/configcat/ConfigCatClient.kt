@@ -509,39 +509,39 @@ internal class Client private constructor(
                 return null
             }
             val settings = settingResult.settings
-            for (setting in settings) {
-                if (setting.value.variationId == variationId) {
+            for ((key, value) in settings) {
+                if (value.variationId == variationId) {
                     return Pair(
-                        setting.key,
-                        setting.value.settingValue.validateType(setting.value.type),
+                        key,
+                        value.settingValue.validateType(value.type),
                     )
                 }
-                setting.value.targetingRules?.forEach { targetingRule ->
+                value.targetingRules?.forEach { targetingRule ->
                     if (targetingRule.servedValue != null) {
                         if (targetingRule.servedValue.variationId == variationId) {
                             return Pair(
-                                setting.key,
-                                targetingRule.servedValue.value.validateType(setting.value.type),
+                                key,
+                                targetingRule.servedValue.value.validateType(value.type),
                             )
                         }
                     } else if (!targetingRule.percentageOptions.isNullOrEmpty()) {
                         targetingRule.percentageOptions.forEach { percentageOption ->
                             if (percentageOption.variationId == variationId) {
                                 return Pair(
-                                    setting.key,
-                                    percentageOption.value.validateType(setting.value.type),
+                                    key,
+                                    percentageOption.value.validateType(value.type),
                                 )
                             }
                         }
                     } else {
-                        error("Targeting rule THEN part is missing or invalid.")
+                        throw InvalidConfigModelException("Targeting rule THEN part is missing or invalid.")
                     }
                 }
-                setting.value.percentageOptions?.forEach { percentageOption ->
+                value.percentageOptions?.forEach { percentageOption ->
                     if (percentageOption.variationId == variationId) {
                         return Pair(
-                            setting.key,
-                            percentageOption.value.validateType(setting.value.type),
+                            key,
+                            percentageOption.value.validateType(value.type),
                         )
                     }
                 }

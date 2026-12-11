@@ -194,7 +194,7 @@ internal class EvaluateLogger {
     }
 
     fun logPrerequisiteFlagEvaluationResult(
-        prerequisiteFlagCondition: PrerequisiteFlagCondition?,
+        prerequisiteFlagCondition: PrerequisiteFlagCondition,
         prerequisiteFlagValue: SettingValue?,
         result: Boolean,
     ) {
@@ -203,7 +203,7 @@ internal class EvaluateLogger {
         append("Prerequisite flag evaluation result: '$prerequisiteFlagValueFormat'.")
         newLine()
         append(
-            "Condition (${EvaluatorLogHelper.formatPrerequisiteFlagCondition(prerequisiteFlagCondition!!)}) " +
+            "Condition (${EvaluatorLogHelper.formatPrerequisiteFlagCondition(prerequisiteFlagCondition)}) " +
                 "evaluates to $result.",
         )
         decreaseIndentLevel()

@@ -1369,7 +1369,7 @@ class ConfigCatClientTests {
             client.forceRefresh()
 
             assertEquals(
-                "Unexpected HTTP response was received while trying to fetch config JSON: 500 ",
+                "Unexpected HTTP response was received while trying to fetch config JSON: 500 Internal Server Error",
                 error,
             )
             assertTrue(changed)
@@ -1398,7 +1398,7 @@ class ConfigCatClientTests {
             client.forceRefresh()
             val error = client.forceRefresh()
 
-            assertEquals("Unexpected HTTP response was received while trying to fetch config JSON: 400 ", error.error)
+            assertEquals("Unexpected HTTP response was received while trying to fetch config JSON: 400 Bad Request", error.error)
             assertEquals(RefreshErrorCode.UNEXPECTED_HTTP_RESPONSE, error.errorCode)
             assertNull(error.errorException)
         }

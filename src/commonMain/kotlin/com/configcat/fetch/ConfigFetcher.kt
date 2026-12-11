@@ -153,7 +153,7 @@ internal class ConfigFetcher(
                     val message =
                         ConfigCatLogMessages.getFetchFailedDueToUnexpectedHttpResponse(
                             responseCode.value,
-                            response.bodyAsText(),
+                            responseCode.description,
                             cfRayId,
                         )
                     logger.error(1101, message)
